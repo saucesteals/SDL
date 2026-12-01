@@ -1,3 +1,4 @@
+#include <dlfcn.h>
 /*
   Simple DirectMedia Layer
   Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
@@ -378,6 +379,8 @@ static void Cocoa_OnGCMouseConnected(GCMouse *mouse)
         ++auxiliary_button;
     }
 
+    __block double remainingX = 0.0;
+    __block double remainingY = 0.0;
     mouse.mouseInput.mouseMovedHandler =
         ^(GCMouseInput *mouseInput, float deltaX, float deltaY) {
             if (Cocoa_GCMouseRelativeMode()) {
@@ -387,6 +390,26 @@ static void Cocoa_OnGCMouseConnected(GCMouse *mouse)
                     return;
                 }
                 Uint64 timestamp = SDL_GetTicksNS();
+                // Forward relative input while Moonlight owns focus. Its public
+                // sender queues the deltas for the active streaming session.
+                typedef int (*SendRelativeMotion)(short, short);
+                static SendRelativeMotion sendRelative;
+                static dispatch_once_t lookupOnce;
+                dispatch_once(&lookupOnce, ^{
+                    sendRelative = (SendRelativeMotion)dlsym(RTLD_MAIN_ONLY, "LiSendMouseMoveEvent");
+                });
+                if (sendRelative && [[NSRunningApplication currentApplication] isActive]) {
+                    remainingX += deltaX;
+                    remainingY -= deltaY;
+                    short dx = (short)fmax(SHRT_MIN, fmin(SHRT_MAX, trunc(remainingX)));
+                    short dy = (short)fmax(SHRT_MIN, fmin(SHRT_MAX, trunc(remainingY)));
+                    if (dx || dy) {
+                        sendRelative(dx, dy);
+                        remainingX -= dx;
+                        remainingY -= dy;
+                    }
+                    return;
+                }
                 SDL_SendMouseMotion(timestamp, SDL_GetMouseFocus(), mouseID,
                                     true, deltaX, -deltaY);
             }
